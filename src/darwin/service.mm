@@ -9,42 +9,69 @@
   _service = service;
 }
 
-- (void)remotePlay { _service->Emit("play"); }
-- (void)remotePause { _service->Emit("pause"); }
-- (void)remoteTogglePlayPause { _service->Emit("playPause"); }
-- (void)remoteNext { _service->Emit("next"); }
-- (void)remotePrev { _service->Emit("previous"); }
-
-- (void)remoteChangePlaybackPosition:(MPChangePlaybackPositionCommandEvent*)event {
-  _service->EmitWithInt("seek", event.positionTime);
+- (MPRemoteCommandHandlerStatus)remotePlay:(MPRemoteCommandEvent*)event {
+  _service->Emit("play");
+  return MPRemoteCommandHandlerStatusSuccess;
+}
+- (MPRemoteCommandHandlerStatus)remotePause:(MPRemoteCommandEvent*)event {
+  _service->Emit("pause");
+  return MPRemoteCommandHandlerStatusSuccess;
+}
+- (MPRemoteCommandHandlerStatus)remoteTogglePlayPause:(MPRemoteCommandEvent*)event {
+  _service->Emit("playPause");
+  return MPRemoteCommandHandlerStatusSuccess;
+}
+- (MPRemoteCommandHandlerStatus)remoteNext:(MPRemoteCommandEvent*)event {
+  _service->Emit("next");
+  return MPRemoteCommandHandlerStatusSuccess;
+}
+- (MPRemoteCommandHandlerStatus)remotePrev:(MPRemoteCommandEvent*)event {
+  _service->Emit("previous");
+  return MPRemoteCommandHandlerStatusSuccess;
 }
 
-- (MPRemoteCommandHandlerStatus)move:(MPChangePlaybackPositionCommandEvent*)event {
+- (MPRemoteCommandHandlerStatus)remoteChangePlaybackPosition:(MPChangePlaybackPositionCommandEvent*)event {
+  _service->EmitWithInt("seek", event.positionTime);
   return MPRemoteCommandHandlerStatusSuccess;
 }
 
 @end
 
 // static Persistent<Function> persistentCallback;
-static Nan::Callback persistentCallback;
+static Nan::Callback* persistentCallback = nullptr;
 NAN_METHOD(DarwinMediaService::Hook) {
   Nan::ObjectWrap::Unwrap<DarwinMediaService>(info.This());
 
   v8::Local<v8::Function> function = v8::Local<v8::Function>::Cast(info[0]);
-  persistentCallback.SetFunction(function);
+  
+  // Clean up existing callback
+  if (persistentCallback) {
+    delete persistentCallback;
+  }
+  
+  // Create new callback
+  persistentCallback = new Nan::Callback(function);
 }
 
 void DarwinMediaService::Emit(std::string eventName) {
+  Nan::HandleScope scope;
   EmitWithInt(eventName, 0);
 }
 
 void DarwinMediaService::EmitWithInt(std::string eventName, int details) {
+  Nan::HandleScope scope;
+  
+  // Check if callback exists
+  if (!persistentCallback) {
+    return;
+  }
+  
   v8::Local<v8::Value> argv[2] = {
-    v8::String::NewFromUtf8(v8::Isolate::GetCurrent(), eventName.c_str()),
-    v8::Integer::New(v8::Isolate::GetCurrent(), details)
+    Nan::New<v8::String>(eventName).ToLocalChecked(),
+    Nan::New<v8::Integer>(details)
   };
 
-  persistentCallback.Call(2, argv);
+  Nan::Call(*persistentCallback, 2, argv);
 }
 
 NAN_METHOD(DarwinMediaService::New) {
@@ -67,12 +94,12 @@ NAN_METHOD(DarwinMediaService::StartService) {
   [remoteCommandCenter nextTrackCommand].enabled = true;
   [remoteCommandCenter previousTrackCommand].enabled = true;
 
-  [[remoteCommandCenter playCommand] addTarget:controller action:@selector(remotePlay)];
-  [[remoteCommandCenter pauseCommand] addTarget:controller action:@selector(remotePause)];
-  [[remoteCommandCenter togglePlayPauseCommand] addTarget:controller action:@selector(remoteTogglePlayPause)];
+  [[remoteCommandCenter playCommand] addTarget:controller action:@selector(remotePlay:)];
+  [[remoteCommandCenter pauseCommand] addTarget:controller action:@selector(remotePause:)];
+  [[remoteCommandCenter togglePlayPauseCommand] addTarget:controller action:@selector(remoteTogglePlayPause:)];
   [[remoteCommandCenter changePlaybackPositionCommand] addTarget:controller action:@selector(remoteChangePlaybackPosition:)];
-  [[remoteCommandCenter nextTrackCommand] addTarget:controller action:@selector(remoteNext)];
-  [[remoteCommandCenter previousTrackCommand] addTarget:controller action:@selector(remotePrev)];
+  [[remoteCommandCenter nextTrackCommand] addTarget:controller action:@selector(remoteNext:)];
+  [[remoteCommandCenter previousTrackCommand] addTarget:controller action:@selector(remotePrev:)];
 }
 
 NAN_METHOD(DarwinMediaService::StopService) {
@@ -83,6 +110,21 @@ NAN_METHOD(DarwinMediaService::StopService) {
   [remoteCommandCenter pauseCommand].enabled = false;
   [remoteCommandCenter togglePlayPauseCommand].enabled = false;
   [remoteCommandCenter changePlaybackPositionCommand].enabled = false;
+  [remoteCommandCenter nextTrackCommand].enabled = false;
+  [remoteCommandCenter previousTrackCommand].enabled = false;
+  
+  [[remoteCommandCenter playCommand] removeTarget:nil];
+  [[remoteCommandCenter pauseCommand] removeTarget:nil];
+  [[remoteCommandCenter togglePlayPauseCommand] removeTarget:nil];
+  [[remoteCommandCenter changePlaybackPositionCommand] removeTarget:nil];
+  [[remoteCommandCenter nextTrackCommand] removeTarget:nil];
+  [[remoteCommandCenter previousTrackCommand] removeTarget:nil];
+  
+  // Clean up callback to prevent shutdown crash
+  if (persistentCallback) {
+    delete persistentCallback;
+    persistentCallback = nullptr;
+  }
 }
 
 NAN_METHOD(DarwinMediaService::SetMetaData) {
@@ -93,9 +135,10 @@ NAN_METHOD(DarwinMediaService::SetMetaData) {
   std::string songAlbum = *Nan::Utf8String(info[2]);
   std::string songState = *Nan::Utf8String(info[3]);
 
-  unsigned int songID = info[4]->Uint32Value();
-  unsigned int currentTime = info[5]->Uint32Value();
-  unsigned int duration = info[6]->Uint32Value();
+  v8::Local<v8::Context> context = v8::Isolate::GetCurrent()->GetCurrentContext();
+  unsigned int songID = info[4]->Uint32Value(context).FromMaybe(0);
+  unsigned int currentTime = info[5]->Uint32Value(context).FromMaybe(0);
+  unsigned int duration = info[6]->Uint32Value(context).FromMaybe(0);
 
   NSMutableDictionary *songInfo = [[NSMutableDictionary alloc] init];
   [songInfo setObject:[NSString stringWithUTF8String:songTitle.c_str()] forKey:MPMediaItemPropertyTitle];
